@@ -68,6 +68,26 @@ class Route:
 
 
 @dataclass
+class MqttConf:
+    host: str
+    port: int = 1883
+    username: str = None
+    password: str = None
+    tls: bool = False                 # TLS with the system's certificate authorities
+    topic: str = "wakeproxy"          # topics are <topic>/<id>/...
+    id: str = None                    # set from the machine name when not given
+    discovery_prefix: str = "homeassistant"   # Home Assistant discovery; "" turns it off
+    history_name: str = "MQTT"        # who did it, in the history (e.g. "Home Assistant")
+
+
+SLUG = re.compile(r"^[a-z0-9_-]+$")
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "machine"
+
+
+@dataclass
 class Config:
     name: str
     idle_seconds: int
@@ -91,6 +111,7 @@ class Config:
     event_days: int = 365
     plugin_paths: list = field(default_factory=list)
     log_level: str = "INFO"
+    mqtt: MqttConf = None             # None: no MQTT
 
 
 class _Section:
@@ -185,6 +206,29 @@ def _route(data, where):
     return route
 
 
+def _mqtt(s, machine_name):
+    """The `mqtt` section, or None when it is absent or empty."""
+    if not s.data:
+        s.done()
+        return None
+    topic = s.get("topic", str, "wakeproxy").strip("/")
+    if not topic or any(c in topic for c in "#+"):
+        raise ConfigError(f"{s.where}.topic: a topic without # or +, e.g. wakeproxy")
+    conf = MqttConf(
+        host=s.get("host", str),
+        port=s.get("port", int, 1883, lambda v: 0 < v < 65536),
+        username=s.get("username", str, None) or None,
+        password=s.get("password", str, None) or None,
+        tls=s.get("tls", bool, False),
+        topic=topic,
+        id=s.get("id", str, None, lambda v: bool(SLUG.match(v))) or slug(machine_name),
+        discovery_prefix=s.get("discovery_prefix", str, "homeassistant").strip("/"),
+        history_name=s.get("history_name", str, "MQTT"),
+    )
+    s.done()
+    return conf
+
+
 def parse(data):
     data = substitute(data)
     root = _Section(data, "config")
@@ -205,8 +249,9 @@ def parse(data):
     proxy = root.section("proxy")
     ui = root.section("status_page")
     history = root.section("history")
+    name = machine.get("name", str)
     cfg = Config(
-        name=machine.get("name", str),
+        name=name,
         idle_seconds=int(machine.get("idle_minutes", (int, float), 10, lambda v: v > 0) * 60),
         wake_timeout=machine.get("wake_timeout", int, 180, lambda v: v > 0),
         wake_packets=machine.get("wake_packets", int, None, lambda v: v >= 1),
@@ -229,6 +274,7 @@ def parse(data):
         event_days=history.get("event_days", int, 365),
         plugin_paths=root.get("plugin_paths", list, []),
         log_level=root.get("log_level", str, "INFO").upper(),
+        mqtt=_mqtt(root.section("mqtt"), name),
     )
     for s in (machine, proxy, ui, history, root):
         s.done()

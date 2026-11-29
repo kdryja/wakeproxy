@@ -122,6 +122,19 @@ status_page:
   # user_header: X-authentik-username   # who did what, in the history
   # public_url: https://wakeproxy.example.com   # linked from the widget
 
+# The state and controls over MQTT; with Home Assistant's MQTT integration the machine shows up
+# there as a device with sensors and buttons (README: "Home Assistant and MQTT"). Off without it.
+# mqtt:
+#   host: 192.168.1.10
+#   port: 1883
+#   username: wakeproxy
+#   password: ${MQTT_PASSWORD}
+#   tls: false                  # true: TLS with the system's certificate authorities
+#   topic: wakeproxy            # topics are <topic>/<id>/...
+#   id: mypc                    # default: the machine's name in lower case
+#   discovery_prefix: homeassistant   # "" turns Home Assistant discovery off
+#   history_name: Home Assistant      # who pressed the buttons, in the history
+
 history:
   path: /data/wakeproxy.db
   request_days: 90              # request log

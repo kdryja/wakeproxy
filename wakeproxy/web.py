@@ -4,11 +4,13 @@ It has no login of its own. Put it behind a reverse proxy that authenticates, an
 in `status_page.trusted_proxies`: other callers are refused (127.0.0.1 is always allowed). With
 the list empty, anyone who can reach the port can use it.
 """
+import inspect
 from importlib import resources
 
 from aiohttp import web
 
 from . import events as event_text
+from .core import ActionRefused
 
 STATIC = resources.files("wakeproxy").joinpath("static")
 
@@ -55,61 +57,34 @@ def make_app(ctl):
                                   "requests": requests, "by_client": h.by_client(since),
                                   "sessions": h.sessions(since, now)})
 
+    async def control(do):
+        """Run a controller control; a refusal becomes {"error"} with its status."""
+        try:
+            result = do()
+            if inspect.isawaitable(result):
+                await result
+        except ActionRefused as e:
+            return web.json_response({"error": str(e)}, status=e.status)
+        return answer()
+
     async def timer(request):
         body = await request.json()
-        action, minutes = body.get("action"), float(body.get("minutes") or 0)
-        st, now = ctl.state, ctl.clock()
-        if not st["pc_up"]:
-            return web.json_response({"error": f"{cfg.name} is off"}, status=409)
-        if not 0 <= minutes <= 24 * 60:
-            return web.json_response({"error": "minutes must be between 0 and 1440"}, status=400)
-        if action == "set":
-            st["woken_by_me"] = True       # setting a timer also puts the machine under management
-            st["override"] = now + max(minutes, 1) * 60
-        elif not st["woken_by_me"]:
-            return web.json_response({"error": "no timer is running"}, status=409)
-        elif action == "extend":
-            st["override"] = max(ctl.deadline(), now) + minutes * 60
-        elif action == "shorten":
-            st["override"] = max(now + 60, ctl.deadline() - minutes * 60)
-        elif action == "reset":
-            st["override"] = None
-        else:
-            return web.json_response({"error": "unknown action"}, status=400)
-        ctl.save_state()
-        ctl.history.event("timer", action=action, minutes=minutes, by=user(request), deadline=ctl.deadline())
-        return answer()
+        try:
+            minutes = float(body.get("minutes") or 0)
+        except (TypeError, ValueError):
+            return web.json_response({"error": "minutes must be a number"}, status=400)
+        return await control(lambda: ctl.set_timer(body.get("action"), minutes, user(request)))
 
     async def auto_off(request):
         on = bool((await request.json()).get("auto_off"))
-        if on and not ctl.state["pc_up"]:
-            return web.json_response({"error": f"{cfg.name} is off"}, status=409)
-        ctl.state.update(woken_by_me=on, override=None)
-        if on:
-            ctl.state["last_activity"] = ctl.clock()
-        ctl.save_state()
-        ctl.history.event("auto_off", on=on, by=user(request))
-        return answer()
+        return await control(lambda: ctl.set_auto_off(on, user(request)))
 
     async def shutdown(request):
-        body = await request.json()
-        if not ctl.state["pc_up"]:
-            return web.json_response({"error": f"{cfg.name} is off"}, status=409)
-        held = ctl.active_holds()
-        if held and not body.get("force"):
-            return web.json_response({"error": "kept on by: " + "; ".join(
-                f"{h['source']}: {h['label']}" for h in held)}, status=409)
-        error = await ctl.shutdown("shut down from the status page", force=bool(body.get("force")),
-                                   by=user(request))
-        if error:
-            return web.json_response({"error": error}, status=502)
-        return answer()
+        force = bool((await request.json()).get("force"))
+        return await control(lambda: ctl.shutdown_now(user(request), "shut down from the status page", force))
 
     async def wake(request):
-        if ctl.state["pc_up"]:
-            return web.json_response({"error": f"{cfg.name} is already on"}, status=409)
-        ctl.wake_soon({"client": user(request), "route": "status page", "path": ""})
-        return answer()
+        return await control(lambda: ctl.wake_now(user(request), "status page"))
 
     app = web.Application(middlewares=[guard])
     app.router.add_get("/", index)

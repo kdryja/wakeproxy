@@ -123,6 +123,8 @@ wakeproxy at startup with the place in the file, e.g.
 - `sources`: wake sources. `name` (optional) is shown on the status page; `route` (optional)
   shows the source on that route's line instead of its own, for a source that watches the same
   service (e.g. `comfyui` on a route to ComfyUI).
+- `mqtt` (optional): the state and controls over MQTT, for Home Assistant; see
+  [Home Assistant and MQTT](#home-assistant-and-mqtt).
 - `proxy`, `status_page`, `history`, `plugin_paths`, `log_level`.
 
 ## Built-in plugins
@@ -172,6 +174,53 @@ API holds survive a restart of wakeproxy. Times in all JSON answers (`until`, `s
 `deadline`…) are Unix times in seconds. With `proxy.hold_token` set, these calls need
 `Authorization: Bearer <token>`.
 
+## Home Assistant and MQTT
+
+With an `mqtt` section, wakeproxy connects to an MQTT broker and announces the machine to Home
+Assistant (MQTT discovery), so it shows up as a device with these entities and needs no setup in
+Home Assistant:
+
+| Entity | What it is |
+|---|---|
+| State | off, waking, on or shutting down |
+| Power | on or off |
+| Shuts down at | when wakeproxy will shut it down (Home Assistant shows it as "in 8 minutes"); empty while something keeps it on or wakeproxy isn't managing it |
+| Kept on by | what holds it on (the holds, as on the status page), or "nothing" |
+| Auto-off (switch) | on: wakeproxy shuts the machine down when idle; off: keep it on |
+| Wake, Shut down, Shut down anyway (buttons) | "Shut down" is refused while something keeps the machine on; "Shut down anyway" cuts those off and forces the shutdown, like confirming on the status page |
+| +15 min, +1 h, −5 min, Back to idle timer (buttons) | move the shutdown time |
+| Off in (number) | shut down in this many minutes |
+| Last command | what the last button did, or why it wasn't done ("Not done: no timer is running") |
+| one per route | whether the service answers |
+| one per source | the source's line from the status page (e.g. Tdarr's queue) |
+
+The buttons run the same code as the status page's, with the same rules, and the history records
+them under `history_name`. Home Assistant asks for no confirmation before pressing a button:
+add one on the dashboard (`confirmation: true` on a button card's `tap_action`) for the shutdown
+buttons.
+
+```yaml
+mqtt:
+  host: 192.168.1.10
+  username: wakeproxy
+  password: ${MQTT_PASSWORD}
+  history_name: Home Assistant
+```
+
+Other settings: `port` (1883), `tls` (`false`; `true` uses the system's certificate authorities),
+`topic` (`wakeproxy`), `id` (the machine's name in lower case), `discovery_prefix`
+(`homeassistant`; empty turns discovery off). wakeproxy reconnects by itself, so it can start
+before the broker. Entities for a route or source taken out of the config are removed from Home
+Assistant at the next start.
+
+Without Home Assistant, use the topics directly, under `<topic>/<id>` (e.g. `wakeproxy/mypc`):
+- `availability`: `online` or `offline` (retained; `offline` is also the will, sent by the broker
+  if wakeproxy goes away without saying so).
+- `state`: everything above as JSON, retained, sent whenever it changes. Times are ISO 8601.
+- `command/<name>`: `wake`, `shutdown`, `force_shutdown`, `extend` (payload: minutes, default 15),
+  `shorten` (5), `off_in` (30), `idle_timer`, `auto_off` (`ON` or `OFF`).
+- `result`: what the last command did: `{"command", "ok", "text", "time"}`, retained.
+
 ## Security
 
 - **Status page:** it has no login of its own, and it can shut the machine down. Put it behind a
@@ -180,6 +229,9 @@ API holds survive a restart of wakeproxy. Times in all JSON answers (`until`, `s
   header carrying the user name, for the history.
 - **Proxy port:** anyone who can reach it can wake the machine. Keep it on an internal network,
   and set `hold_token` if the hold API should be restricted.
+- **MQTT:** anyone who can publish to `<topic>/<id>/command/#` can wake and shut down the
+  machine. Use a broker that requires a login, give wakeproxy its own user, and if the broker has
+  ACLs, let only wakeproxy and Home Assistant use those topics.
 - **SSH:** use a key that may only run the shutdown command if you can (`command=` in
   `authorized_keys`, or a sudo rule). `known_hosts` remembers the host key after the first contact.
 

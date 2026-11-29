@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.7.0
+
+- MQTT, for Home Assistant: with an `mqtt` section, wakeproxy announces the machine to Home
+  Assistant as a device with its state, when it shuts down, what keeps it on, each service and
+  source, an Auto-off switch, Wake / Shut down / Shut down anyway / +15 min / +1 h / −5 min /
+  Back to idle timer buttons, an "Off in" number and the result of the last command. The buttons
+  run the same code as the status page's. Without Home Assistant, the state and commands are
+  plain topics under `wakeproxy/<id>`. Needs the new dependency `aiomqtt`.
+- The status page's controls now live in the controller, shared with MQTT. Behaviour is
+  unchanged, except that a timer request whose `minutes` is not a number is answered with 400
+  instead of an error 500.
+
 ## 1.6.0
 
 - A wake that is safe to repeat is sent several times: three times at the start, 2 s apart, then

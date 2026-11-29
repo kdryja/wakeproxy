@@ -7,7 +7,7 @@ import sys
 
 from aiohttp import web
 
-from . import config, proxy, web as status_page
+from . import config, mqtt, proxy, web as status_page
 from .core import Controller
 from .history import History
 
@@ -16,6 +16,9 @@ log = logging.getLogger("wakeproxy")
 
 async def serve(ctl):
     await ctl.start()
+    bridge = mqtt.Bridge(ctl, ctl.cfg.mqtt) if ctl.cfg.mqtt else None
+    if bridge:
+        bridge.start()
     runners = []
     for app, port, access_log in ((proxy.make_app(ctl), ctl.cfg.proxy_port, True),
                                   (status_page.make_app(ctl), ctl.cfg.ui_port, False)):
@@ -23,11 +26,14 @@ async def serve(ctl):
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", port).start()
         runners.append(runner)
-    log.info("proxy on %s, status page on %s; machine %s; sources: %s", ctl.cfg.proxy_port,
-             ctl.cfg.ui_port, ctl.cfg.name, ", ".join(s.name for s in ctl.sources) or "none")
+    log.info("proxy on %s, status page on %s; machine %s; sources: %s%s", ctl.cfg.proxy_port,
+             ctl.cfg.ui_port, ctl.cfg.name, ", ".join(s.name for s in ctl.sources) or "none",
+             f"; MQTT {ctl.cfg.mqtt.host}:{ctl.cfg.mqtt.port}" if bridge else "")
     try:
         await asyncio.Event().wait()
     finally:
+        if bridge:
+            await bridge.stop()
         for r in runners:
             await r.cleanup()
         await ctl.stop()

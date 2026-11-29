@@ -16,6 +16,15 @@ from .config import ConfigError
 log = logging.getLogger("wakeproxy")
 
 
+class ActionRefused(Exception):
+    """A control from the status page or MQTT that can't be done now. The text says why;
+    `status` is the HTTP status the status page answers with."""
+
+    def __init__(self, text, status=409):
+        super().__init__(text)
+        self.status = status
+
+
 class PluginContext:
     """What a plugin sees of wakeproxy. Sources use all of it; the others mostly `http`."""
 
@@ -327,6 +336,61 @@ class Controller:
             self.state["last_activity"] = self.clock() - self.cfg.idle_seconds + 300   # retry in 5 min
         self.save_state()
         return error
+
+    # --- controls (the status page and MQTT) -------------------------------------------------
+    # Each raises ActionRefused when it can't be done; `by` is who asked, for the history.
+
+    def set_timer(self, action, minutes, by):
+        """"set": shut down in `minutes` (also puts the machine under management); "extend" /
+        "shorten": move the shutdown time; "reset": back to the idle timer."""
+        st, now = self.state, self.clock()
+        if not st["pc_up"]:
+            raise ActionRefused(f"{self.cfg.name} is off")
+        if not 0 <= minutes <= 24 * 60:
+            raise ActionRefused("minutes must be between 0 and 1440", 400)
+        if action == "set":
+            st["woken_by_me"] = True
+            st["override"] = now + max(minutes, 1) * 60
+        elif not st["woken_by_me"]:
+            raise ActionRefused("no timer is running")
+        elif action == "extend":
+            st["override"] = max(self.deadline(), now) + minutes * 60
+        elif action == "shorten":
+            st["override"] = max(now + 60, self.deadline() - minutes * 60)
+        elif action == "reset":
+            st["override"] = None
+        else:
+            raise ActionRefused("unknown action", 400)
+        self.save_state()
+        self.history.event("timer", action=action, minutes=minutes, by=by, deadline=self.deadline())
+
+    def set_auto_off(self, on, by):
+        """On: shut down when idle (the idle timer starts now). Off: keep the machine on."""
+        if on and not self.state["pc_up"]:
+            raise ActionRefused(f"{self.cfg.name} is off")
+        self.state.update(woken_by_me=on, override=None)
+        if on:
+            self.state["last_activity"] = self.clock()
+        self.save_state()
+        self.history.event("auto_off", on=on, by=by)
+
+    async def shutdown_now(self, by, reason, force=False):
+        """Shut down at once. Refused while something holds the machine, unless `force`
+        (which also forces the shutdown, as the person asking has accepted that)."""
+        if not self.state["pc_up"]:
+            raise ActionRefused(f"{self.cfg.name} is off")
+        held = self.active_holds()
+        if held and not force:
+            raise ActionRefused("kept on by: " + "; ".join(f"{h['source']}: {h['label']}" for h in held))
+        error = await self.shutdown(reason, force=force, by=by)
+        if error:
+            raise ActionRefused(error, 502)
+
+    def wake_now(self, by, via):
+        """Wake in the background; `via` ("status page", "MQTT") goes into the history."""
+        if self.state["pc_up"]:
+            raise ActionRefused(f"{self.cfg.name} is already on")
+        self.wake_soon({"client": by, "route": via, "path": ""})
 
     # --- loops ------------------------------------------------------------------------------
 
