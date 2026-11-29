@@ -204,7 +204,10 @@ class Bridge:
                 done = f"Shutdown sent to {machine}"
             elif name in TIMER:
                 action, default = TIMER[name]
-                ctl.set_timer(action, self.minutes(payload, default), by)
+                # idle_timer needs no minutes, so its payload is ignored (a Home Assistant button
+                # sends "PRESS")
+                minutes = default if action == "reset" else self.minutes(payload, default)
+                ctl.set_timer(action, minutes, by)
                 done = f"{machine} shuts down at {clock_time(ctl.deadline())} unless something needs it"
             elif name == "auto_off":
                 if payload.upper() not in ("ON", "OFF"):

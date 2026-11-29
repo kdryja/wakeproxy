@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- Fix: Home Assistant's **Back to idle timer** button did nothing. Home Assistant sends "PRESS",
+  which wakeproxy rejected as a number of minutes; `idle_timer` now ignores its payload.
+
 ## 1.7.0
 
 - MQTT, for Home Assistant: with an `mqtt` section, wakeproxy announces the machine to Home

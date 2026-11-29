@@ -126,6 +126,8 @@ def test_commands():
         assert (await cmd("extend", "15"))["ok"] and ctl.deadline() == before + 900
         assert (await cmd("off_in", "30.0"))["ok"] and ctl.deadline() == clock() + 1800
         assert (await cmd("idle_timer"))["ok"] and ctl.state["override"] is None
+        assert (await cmd("off_in", "30"))["ok"] and ctl.state["override"] is not None
+        assert (await cmd("idle_timer", "PRESS"))["ok"] and ctl.state["override"] is None   # what HA sends
         assert (await cmd("shorten", "abc"))["text"].startswith("Not done: expected a number")
         r = await cmd("auto_off", "OFF")
         assert r["ok"] and r["text"] == "Keeping TestPC on" and not ctl.state["woken_by_me"]
