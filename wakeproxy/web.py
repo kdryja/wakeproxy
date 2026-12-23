@@ -10,6 +10,7 @@ from importlib import resources
 from aiohttp import web
 
 from . import events as event_text
+from .client import authenticated_user, client_ip, client_name
 from .core import ActionRefused
 
 STATIC = resources.files("wakeproxy").joinpath("static")
@@ -26,8 +27,13 @@ def make_app(ctl):
             return web.json_response({"error": "JSON only"}, status=415)
         return await handler(request)
 
-    def user(request):
-        return (cfg.user_header and request.headers.get(cfg.user_header)) or "status page"
+    async def user(request):
+        name = authenticated_user(request, cfg.user_header)
+        if name:
+            return name
+        if cfg.proxy_trusted_proxies:
+            return await client_name(client_ip(request, cfg.proxy_trusted_proxies, cfg.proxy_forwarded_header))
+        return "status page"
 
     def answer():
         return web.json_response(ctl.status())
@@ -73,18 +79,22 @@ def make_app(ctl):
             minutes = float(body.get("minutes") or 0)
         except (TypeError, ValueError):
             return web.json_response({"error": "minutes must be a number"}, status=400)
-        return await control(lambda: ctl.set_timer(body.get("action"), minutes, user(request)))
+        by = await user(request)
+        return await control(lambda: ctl.set_timer(body.get("action"), minutes, by))
 
     async def auto_off(request):
         on = bool((await request.json()).get("auto_off"))
-        return await control(lambda: ctl.set_auto_off(on, user(request)))
+        by = await user(request)
+        return await control(lambda: ctl.set_auto_off(on, by))
 
     async def shutdown(request):
         force = bool((await request.json()).get("force"))
-        return await control(lambda: ctl.shutdown_now(user(request), "shut down from the status page", force))
+        by = await user(request)
+        return await control(lambda: ctl.shutdown_now(by, "shut down from the status page", force))
 
     async def wake(request):
-        return await control(lambda: ctl.wake_now(user(request), "status page"))
+        by = await user(request)
+        return await control(lambda: ctl.wake_now(by, "status page"))
 
     app = web.Application(middlewares=[guard])
     app.router.add_get("/", index)

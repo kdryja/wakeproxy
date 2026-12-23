@@ -125,7 +125,52 @@ wakeproxy at startup with the place in the file, e.g.
   service (e.g. `comfyui` on a route to ComfyUI).
 - `mqtt` (optional): the state and controls over MQTT, for Home Assistant; see
   [Home Assistant and MQTT](#home-assistant-and-mqtt).
-- `proxy`, `status_page`, `history`, `plugin_paths`, `log_level`.
+- `proxy`: `port`, `max_upload_mb`, `hold_token`, `trusted_proxies` and `forwarded_header` (see below).
+- `status_page`, `history`, `plugin_paths`, `log_level`.
+
+### Client identification behind reverse proxies
+
+By default, WakeProxy uses the IP address of the direct connection for request statistics,
+wake events and holds. To identify the original client when requests arrive through a reverse
+proxy, configure the addresses of the proxies that you trust:
+
+```yaml
+proxy:
+  forwarded_header: X-Forwarded-For
+  trusted_proxies:
+    - 192.168.1.20
+    - 172.20.0.0/28
+    - "2001:db8::20"
+    - "2001:db8:1::/64"
+```
+
+Individual IPv4 and IPv6 addresses and CIDR networks are supported. Only connections from a
+configured proxy are allowed to supply forwarding information. Set `forwarded_header` to
+`X-Forwarded-For` (the default), `Forwarded` (RFC 7239), or `X-Real-IP`, depending on which header
+your proxies maintain. WakeProxy evaluates only the selected header, even when other forwarding
+headers are present. It follows chains from right to left, starting at the socket peer, and stops
+at the first untrusted address. Unknown or invalid hops stop the traversal. An invalid `Forwarded` syntax
+invalidates that chain, and missing or unusable information falls back to the connection IP
+(or the last verified hop). There is no fallback to another forwarding header when the selected
+header is missing or invalid. `X-Real-IP` supplies a single address; use a chain header when
+multiple proxy hops need to be resolved.
+
+Configure trusted proxies to append the actual previous connection's IP to the selected chain
+or replace it at the network boundary. Every trusted proxy must maintain the selected header;
+a proxy that merely passes it through may allow a caller to spoof the originating address.
+Only trust networks dedicated to proxies under your control.
+
+IP addresses are normalized (including IPv4-mapped IPv6 addresses), then WakeProxy uses its
+existing cached reverse DNS lookup to display a readable hostname when available, or the IP
+address otherwise. The same addresses and names are used for work requests (including WebSockets),
+the hold API and browser wake and timer actions. When `proxy.trusted_proxies` is configured, the
+status page controls also use this client identification. An existing `status_page.user_header`
+continues to identify authenticated users in browser and status page actions. The three forwarding
+headers are always subject to `proxy.forwarded_header` and the proxy trust rules, even if named
+in `user_header`.
+`status_page.trusted_proxies` remains the separate access-control allowlist for the status page.
+Existing configurations work with the empty default, and existing SQLite history requires no
+migration.
 
 ## Built-in plugins
 

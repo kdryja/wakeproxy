@@ -7,6 +7,7 @@ types are reported with their place in the file, before anything starts.
 import os
 import re
 from dataclasses import dataclass, field
+from ipaddress import IPv6Network, ip_network
 
 import yaml
 
@@ -112,6 +113,8 @@ class Config:
     plugin_paths: list = field(default_factory=list)
     log_level: str = "INFO"
     mqtt: MqttConf = None             # None: no MQTT
+    proxy_trusted_proxies: list = field(default_factory=list)
+    proxy_forwarded_header: str = "X-Forwarded-For"
 
 
 class _Section:
@@ -229,6 +232,21 @@ def _mqtt(s, machine_name):
     return conf
 
 
+def _trusted_proxies(section):
+    networks = []
+    for i, value in enumerate(section.get("trusted_proxies", list, [])):
+        try:
+            if not isinstance(value, str) or "%" in value:
+                raise ValueError
+            network = ip_network(value)
+        except ValueError:
+            raise ConfigError(f"{section.where}.trusted_proxies[{i}]: expected an IP address or CIDR network, got {value!r}") from None
+        if isinstance(network, IPv6Network) and network.prefixlen >= 96 and network.network_address.ipv4_mapped:
+            network = ip_network((network.network_address.ipv4_mapped, network.prefixlen - 96))
+        networks.append(network)
+    return networks
+
+
 def parse(data):
     data = substitute(data)
     root = _Section(data, "config")
@@ -265,6 +283,9 @@ def parse(data):
         proxy_port=proxy.get("port", int, 8009),
         max_upload_mb=proxy.get("max_upload_mb", int, 1024),
         hold_token=proxy.get("hold_token", str, None) or None,
+        proxy_trusted_proxies=_trusted_proxies(proxy),
+        proxy_forwarded_header=proxy.get("forwarded_header", str, "X-Forwarded-For",
+                                         lambda v: v.lower() in {"forwarded", "x-forwarded-for", "x-real-ip"}),
         ui_port=ui.get("port", int, 8010),
         trusted_proxies=ui.get("trusted_proxies", list, []),
         user_header=ui.get("user_header", str, None),
