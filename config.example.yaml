@@ -112,6 +112,11 @@ plugin_paths: []
 proxy:
   port: 8009
   max_upload_mb: 1024           # largest request body (audio uploads)
+  # Proxies trusted to supply the client IP for history (IPv4/IPv6 addresses or CIDR networks).
+  # Empty: use the direct connection IP. Only list proxies that manage the selected header.
+  # e.g. [192.168.1.20, "2001:db8::20", "172.20.0.0/28"]
+  trusted_proxies: []
+  forwarded_header: X-Forwarded-For   # or Forwarded / X-Real-IP; only this header is used
   # hold_token: ${HOLD_TOKEN}   # if set, the hold API needs "Authorization: Bearer <token>"
 
 status_page:

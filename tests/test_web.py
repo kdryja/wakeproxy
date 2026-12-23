@@ -56,3 +56,26 @@ def test_controls():
         assert r.status == 200 and m.calls[-1] == "shutdown-force"
         await client.close()
     asyncio.run(go())
+
+
+def test_status_controls_use_forwarded_identity_without_changing_access_rules(monkeypatch):
+    from ipaddress import ip_network
+    from wakeproxy import client as identity
+
+    monkeypatch.setattr(identity, "_client_names", {"192.0.2.7": "caller"})
+
+    async def go():
+        ctl, clock, m = make()
+        ctl.cfg.proxy_trusted_proxies = [ip_network("127.0.0.1")]
+        ctl.cfg.proxy_forwarded_header = "X-Real-IP"
+        client = TestClient(TestServer(web.make_app(ctl)))
+        await client.start_server()
+        try:
+            r = await client.post("/api/wake", json={}, headers={"X-Real-IP": "192.0.2.7", "Forwarded": "for=203.0.113.99"})
+            assert r.status == 200
+            await asyncio.gather(*ctl.tasks)
+            [event] = [e for e in ctl.history.events(0) if e["kind"] == "wake"]
+            assert event["trigger"]["client"] == "caller"
+        finally:
+            await client.close()
+    asyncio.run(go())
