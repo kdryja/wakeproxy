@@ -67,6 +67,9 @@ def test_state_message():
         assert s["shutdown_at"] is None and s["kept_on_by"] == "backup: nightly backup"
         assert s["holds"][0]["until"] == mqtt.iso(clock() + 600)
         assert s["sources"]["Desk"]["summary"] == "objector"
+        ctl.state["waiting"] = {"since": clock(), "route": "llm", "trigger": {"client": "t"}}
+        assert mqtt.snapshot(ctl)["state"] == "on" and mqtt.snapshot(ctl)["power"] == "ON"
+        ctl.state["waiting"] = None
     asyncio.run(go())
 
 

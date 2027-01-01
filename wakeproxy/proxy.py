@@ -185,7 +185,7 @@ def make_app(ctl):
         if not route:
             return web.json_response({"error": "no such route with a wake page"}, status=404)
         state = await page_state(route)
-        if not state["service_up"] and not state["shutting_down"]:
+        if not state["up"] and not state["service_up"] and not state["shutting_down"]:
             ctl.wake_soon({"client": await who(request), "route": route.name, "path": "wake page"},
                           ready=route.name)
             state = await page_state(route)
@@ -250,8 +250,10 @@ def make_app(ctl):
             if rec:
                 ctl.hold(route.name, rec["id"], f"{rec['client']} → {path} (websocket)")
                 if not await ctl.wake(rec, ready=route.name):
-                    rec["status"], rec["error"] = 503, f"{cfg.name} failed to wake"
-                    return web.json_response({"error": {"message": f"{cfg.name} failed to wake"}}, status=503)
+                    msg = (f"{route.name} is not answering ({cfg.name} is on)"
+                           if ctl.state["pc_up"] else f"{cfg.name} failed to wake")
+                    rec["status"], rec["error"] = 503, msg
+                    return web.json_response({"error": {"message": msg}}, status=503)
             elif not await alive(route):
                 return offline(route, request, path)
             # aiohttp makes its own handshake headers
@@ -307,8 +309,10 @@ def make_app(ctl):
                 rec["model"] = model_of(request, body)
                 ctl.hold(route.name, rec["id"], f"{rec['client']} → {path}", detail=rec["model"])
                 if not await ctl.wake(rec, ready=route.name):
-                    rec["status"], rec["error"] = 503, f"{cfg.name} failed to wake"
-                    return web.json_response({"error": {"message": f"{cfg.name} failed to wake"}}, status=503)
+                    msg = (f"{route.name} is not answering ({cfg.name} is on)"
+                           if ctl.state["pc_up"] else f"{cfg.name} failed to wake")
+                    rec["status"], rec["error"] = 503, msg
+                    return web.json_response({"error": {"message": msg}}, status=503)
             else:
                 # never wake for probes
                 if not await alive(route):
@@ -395,7 +399,9 @@ def make_app(ctl):
         if body.get("wake", True):
             up = await ctl.wake({"client": client, "route": name, "path": reason}, ready)
             if not up:
-                return web.json_response({"error": f"{cfg.name} failed to wake", "until": until}, status=503)
+                msg = (f"{ready} is not answering ({cfg.name} is on)"
+                       if ready and ctl.state["pc_up"] else f"{cfg.name} failed to wake")
+                return web.json_response({"error": msg, "until": until}, status=503)
         return web.json_response({"until": until, "up": up})
 
     async def api_status(request):

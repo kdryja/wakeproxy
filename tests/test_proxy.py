@@ -13,12 +13,13 @@ from wakeproxy import proxy
 class Upstream:
     def __init__(self, machine):
         self.machine, self.seen = machine, []
+        self.service_up = True
         self.client_has_first_chunk = asyncio.Event()
 
     def app(self):
         async def any_path(request):
             self.machine.clock.advance(1)            # so a wait for it always ends
-            if not self.machine.up():
+            if not self.machine.up() or not self.service_up:
                 return web.Response(status=502)
             self.seen.append((request.method, request.path, await request.read()))
             if request.path == "/v1/models":
@@ -512,6 +513,34 @@ def test_direct_proxy_request_ignores_spoofed_headers(monkeypatch):
             r = await client.post("/v1/chat/completions", headers={"X-Forwarded-For": "192.0.2.7"})
             assert r.status == 200
             assert ctl.history.requests(0)[0]["client"] == "direct"
+        finally:
+            await teardown(ctl, upstream, client)
+    asyncio.run(go())
+
+
+def test_work_request_when_machine_on_but_service_down_returns_503_without_wake():
+    async def go():
+        ctl, clock, m, up, upstream, client = await setup()
+        try:
+            m.on = True
+            up.service_up = False
+            await ctl.monitor_tick(0)
+            r = await client.post("/v1/chat/completions", json={"model": "m1"})
+            assert r.status == 503
+            body = await r.json()
+            assert body["error"]["message"] == "llm is not answering (TestPC is on)"
+            assert m.calls == []
+            assert ctl.state["waking"] is None and not ctl.state["woken_by_me"]
+            [req] = ctl.history.requests(0)
+            assert req["status"] == 503 and req["woke"] == 0 and req["error"] == "llm is not answering (TestPC is on)"
+            # Hold API also reports service not answering instead of failed to wake
+            r = await client.post("/_wakeproxy/hold/job", json={"minutes": 5, "ready": "llm"})
+            assert r.status == 503 and (await r.json())["error"] == "llm is not answering (TestPC is on)"
+            # Wake page POST does not trigger a wake when the machine is already up
+            woken = []
+            ctl.wake_soon = lambda trigger, ready=None: woken.append((trigger, ready))
+            r = await client.post("/_wakeproxy/page/wake?route=app", headers=APP)
+            assert r.status == 200 and woken == []
         finally:
             await teardown(ctl, upstream, client)
     asyncio.run(go())

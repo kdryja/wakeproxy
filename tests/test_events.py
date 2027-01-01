@@ -38,3 +38,13 @@ def test_unknown_kind_still_shows_something():
 
 def test_durations():
     assert events.dur(5) == "5 s" and events.dur(90) == "1 min 30 s" and events.dur(3720) == "1 h 02 min"
+
+
+def test_service_wait_ready_and_down_events():
+    trig = {"client": "litellm", "route": "localai", "path": "/v1/chat/completions"}
+    label, level, text = events.describe({"kind": "service_wait", "route": "localai", "trigger": trig}, "KonradPC")
+    assert label == "waiting" and level == "warn" and "no wake sent" in text and "litellm" in text
+    label, level, text = events.describe({"kind": "service_ready", "route": "localai", "seconds": 12}, "KonradPC")
+    assert label == "ready" and level == "on" and "12 s" in text and "no wake sent" in text
+    label, level, text = events.describe({"kind": "service_down", "route": "localai", "trigger": trig}, "KonradPC")
+    assert label == "not answering" and level == "bad" and "already on; no wake sent" in text

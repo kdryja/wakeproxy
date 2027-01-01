@@ -294,6 +294,11 @@ function renderStatus() {
     bigText = "Waking · " + dur(n - pc.waking.since);
     explain = `Wake sent (${esc(s.machine.wake)}) for ${esc(trig(pc.waking.trigger)) || "a request"}. ` +
       `Waits up to ${dur(s.config.wake_timeout)} for the service to answer.`;
+  } else if (pc.waiting) {
+    cls = "warn"; label = "Waiting";
+    bigText = `Waiting for ${pc.waiting.route || "service"} · ` + dur(n - pc.waiting.since);
+    explain = `${M()} is already on, so no wake was sent. Waiting for ${esc(pc.waiting.route || "the service")} ` +
+      `to answer for ${esc(trig(pc.waiting.trigger)) || "a request"}.`;
   } else if (!pc.up) {
     label = "Off"; bigText = "Off";
     const ws = s.config.wake_sources;
@@ -338,8 +343,11 @@ function renderStatus() {
       <button data-act="auto-off">Keep on (cancel timer)</button>
       <button class="danger" data-act="shutdown">Shut down now</button>`;
   }
+  const down = pc.up && !pc.waking && !pc.waiting && !pc.shutting_down
+    ? s.services.filter((x) => x.up === false) : [];
   pill.className = "pill " + cls; pill.innerHTML = `<span class="dot ${cls === "on" ? "on" : ""}"></span>${esc(label)}`;
-  mp.innerHTML = pc.up && s.managed ? `<span class="pill acc">auto-off on</span>` : "";
+  mp.innerHTML = (pc.up && s.managed ? `<span class="pill acc">auto-off on</span>` : "") +
+    (down.length ? ` <span class="pill bad">${esc(down.map((x) => x.name).join(", "))} not answering</span>` : "");
   big.textContent = bigText; ex.innerHTML = explain;
   if (ctl.dataset.html !== buttons) {          // keep the minutes field while the countdown ticks
     ctl.innerHTML = buttons; ctl.dataset.html = buttons;

@@ -34,6 +34,17 @@ def describe(e, machine):
         return "ready", "on", f"Ready after {dur(e.get('seconds'))} ({e.get('route')})"
     if k == "wake_failed":
         return "wake failed", "bad", f"Did not answer within {dur(e.get('seconds'))} ({e.get('route')})"
+    if k == "service_wait":
+        who = trigger(e.get("trigger"))
+        return "waiting", "warn", f"Waiting for {e.get('route')} ({machine} is already on; no wake sent)" + (
+            f" for {who}" if who else "")
+    if k == "service_ready":
+        return "ready", "on", f"{e.get('route')} answered after {dur(e.get('seconds'))} (no wake sent)"
+    if k == "service_down":
+        who = trigger(e.get("trigger"))
+        waited = f" after {dur(e['waited'])}" if e.get("waited") is not None else ""
+        return "not answering", "bad", (f"{e.get('route')} is not answering{waited} "
+                                        f"({machine} is already on; no wake sent)") + (f" for {who}" if who else "")
     if k == "pc_on":
         return "on", "on", f"{machine} came on ({e.get('by')})"
     if k == "pc_off":

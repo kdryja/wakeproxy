@@ -234,3 +234,105 @@ def test_status_lists_holds_and_sources():
     assert st["config"]["wake_sources"] == []        # the objector does not wake
     assert st["sources"] == [{"name": "Desk", "type": "objector", "wakes": False, "route": None,
                              "summary": "objector"}]
+
+
+def test_service_down_on_already_up_machine_sends_no_wake_and_fails_fast():
+    ctl, clock, m = make(extra={"routes": [{"name": "llm", "upstream": "http://pc:11434"}]})
+    m.on = True
+
+    async def dead(route):
+        return False
+
+    ctl.route_alive = dead
+
+    async def go():
+        await ctl.monitor_tick(0)                    # proxy_start: machine already on
+        t0 = clock()
+        trigger = {"client": "litellm", "route": "llm", "path": "/v1/chat/completions"}
+        assert not await ctl.wake(trigger, ready="llm")
+        assert m.calls == []
+        assert "woke" not in trigger
+        assert not ctl.state["woken_by_me"]
+        assert ctl.state["waking"] is None and ctl.state["waiting"] is None
+        assert ctl.services["llm"]["up"] is False
+        assert clock() - t0 < ctl.cfg.wake_timeout   # failed immediately, did not wait wake_timeout
+        # Retrying within 60s doesn't spam service_down events
+        assert not await ctl.wake(trigger, ready="llm")
+        clock.advance(61)
+        assert not await ctl.wake(trigger, ready="llm")
+    run(go())
+    downs = [e for e in ctl.history.events(0) if e["kind"] == "service_down"]
+    assert len(downs) == 2 and downs[0]["route"] == "llm"
+    assert "wake" not in kinds(ctl) and "wake_failed" not in kinds(ctl)
+
+
+def test_service_starting_on_recently_booted_machine_waits_without_wol():
+    ctl, clock, m = make(extra={"routes": [{"name": "llm", "upstream": "http://pc:11434"}]})
+    checks = 0
+    seen_waiting = []
+
+    async def comes_up_later(route):
+        nonlocal checks
+        if ctl.state["waiting"]:
+            seen_waiting.append(ctl.state["waiting"]["route"])
+        if not m.up():
+            return False
+        checks += 1
+        clock.advance(5)
+        return checks >= 4                           # 1st check in monitor_tick, 2nd at wake entry, 3rd/4th in wait loop
+
+    ctl.route_alive = comes_up_later
+
+    async def go():
+        await ctl.monitor_tick(0)                    # machine off
+        m.on = True
+        await ctl.monitor_tick(0)                    # machine just turned on outside wakeproxy
+        trigger = {"client": "litellm", "route": "llm", "path": "/v1/chat/completions"}
+        assert await ctl.wake(trigger, ready="llm")
+        assert m.calls == []                         # no WoL sent
+        assert "woke" not in trigger
+        assert not ctl.state["woken_by_me"]
+        assert ctl.state["waking"] is None and ctl.state["waiting"] is None
+        assert ctl.services["llm"]["up"] is True
+    run(go())
+    assert seen_waiting == ["llm", "llm"]
+    assert "service_wait" in kinds(ctl) and "service_ready" in kinds(ctl)
+    assert "wake" not in kinds(ctl) and "wake_ok" not in kinds(ctl)
+
+
+def test_stale_pc_up_still_wakes_when_machine_just_turned_off():
+    ctl, clock, m = make(extra={"routes": [{"name": "llm", "upstream": "http://pc:11434"}]})
+    m.on = True
+
+    async def follows_machine(route):
+        clock.advance(5)
+        return m.up()
+
+    ctl.route_alive = follows_machine
+
+    async def go():
+        await ctl.monitor_tick(0)                    # pc_up = True
+        m.on = False                                 # turned off before monitor_tick noticed
+        trigger = {"client": "litellm", "route": "llm", "path": "/v1/chat/completions"}
+        assert await ctl.wake(trigger, ready="llm")
+        assert m.calls == ["wake"]                   # live machine_up() saw it was off -> woke it
+        assert trigger["woke"] == 1 and ctl.state["woken_by_me"]
+    run(go())
+
+
+def test_wake_resend_stops_once_machine_is_up_waiting_for_service():
+    ctl, clock, m = make(wake={"repeat_safe": True}, boot_seconds=10,
+                         extra={"routes": [{"name": "llm", "upstream": "http://pc:11434"}]})
+
+    async def slow_service(route):
+        clock.advance(10)
+        return m.up() and clock() >= 1_000_080       # service answers 70s after boot
+
+    ctl.route_alive = slow_service
+
+    async def go():
+        await ctl.monitor_tick(0)
+        assert await ctl.wake({"client": "litellm", "route": "llm"}, ready="llm")
+        # Initial 3 packets woke the machine at t+10; resend at t+30 saw machine_up()==True so didn't resend
+        assert m.calls == ["wake"] * 3
+    run(go())

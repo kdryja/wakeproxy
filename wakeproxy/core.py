@@ -76,7 +76,9 @@ class Controller:
                       # activity pushes the idle deadline past it
                       "override": None,
                       "pc_up": None,            # None until the first check
+                      "pc_on_at": 0.0,          # when the machine came on (off -> on)
                       "waking": None,           # {"since", "trigger"} while a wake is running
+                      "waiting": None,          # {"since", "route", "trigger"} waiting for a service on an up machine
                       "last_wol": 0.0,
                       "shutting_down": None,    # when the shutdown was sent
                       "stores": {},             # source name -> its saved dict
@@ -84,6 +86,7 @@ class Controller:
         self.holds = {}       # (source, key) -> {"source", "key", "label", "detail", "since", "until", "grace", "persist"}
         self.services = {}    # route name -> {"up", "checked"}
         self.health_cache = {}
+        self._last_service_down = {}   # route name -> last service_down event timestamp
         self.route_by_name = {r.name: r for r in cfg.routes}
         self.route_by_host = {h: r for r in cfg.routes for h in r.hosts}
         self.http = None
@@ -262,10 +265,14 @@ class Controller:
                 return True
             started = self.clock()
             info = {k: trigger.get(k) for k in ("client", "route", "path")}
+            # Check live whether the machine itself is already on: a service being down on a
+            # running machine is not a reason to send Wake-on-LAN.
+            if ready and await self.machine_up():
+                return await self._wait_for_service(ready, info, started)
             log.info("waking %s for %s", self.cfg.name, info)
+            self.state["pc_up"] = False
             self.state["waking"] = {"since": started, "trigger": info}
             trigger["woke"] = 1
-            was_up = bool(self.state["pc_up"])
             error, sent = None, 0
             for i in range(self.wake_packets):
                 if i:
@@ -277,15 +284,12 @@ class Controller:
                     error = failure
             if sent:
                 error = None                   # one send that worked is enough
-            self.history.event("wake", trigger=info, pc_was_up=was_up, wol_sent=sent > 0, error=error,
+            self.history.event("wake", trigger=info, pc_was_up=False, wol_sent=sent > 0, error=error,
                                packets=sent)
             last_sent = self.clock()
-            # A machine that was already on (only a service was down) was not woken by us:
-            # don't shut it down later.
-            if not was_up:
-                self.state["woken_by_me"] = True
-                self.state["last_wol"] = started
-                self.touch()
+            self.state["woken_by_me"] = True
+            self.state["last_wol"] = started
+            self.touch()
             try:
                 while self.clock() < started + self.cfg.wake_timeout:
                     await asyncio.sleep(self.wake_poll)
@@ -296,6 +300,9 @@ class Controller:
                         self.touch()
                         return True
                     if self.wake_resend and self.clock() - last_sent >= self.wake_resend:
+                        if ready and await self.machine_up():
+                            last_sent = self.clock()
+                            continue
                         last_sent = self.clock()
                         if await self._send_wake() is None:
                             sent += 1
@@ -305,6 +312,48 @@ class Controller:
                 return False
             finally:
                 self.state["waking"] = None
+
+    async def _wait_for_service(self, route_name, info, started):
+        """The machine is confirmed up, only `route_name` is not answering. Never send WoL:
+        if the machine just came on (within `wake_timeout`), wait for the service to finish
+        starting; otherwise fail right away so callers don't hang for `wake_timeout`."""
+        was_off = self.state["pc_up"] is False
+        self.state["pc_up"] = True
+        self.services[route_name] = {"up": False, "checked": started}
+        if was_off:
+            self.state["pc_on_at"] = started
+        boot_since = max(self.state["pc_on_at"], self.state["last_wol"])
+        boot_deadline = boot_since + self.cfg.wake_timeout if boot_since else 0.0
+        if started >= boot_deadline:
+            log.warning("%s is not answering (%s is already on; no wake sent)", route_name, self.cfg.name)
+            self._record_service_down(route_name, info, started)
+            return False
+        log.info("%s is already on; waiting for %s for %s", self.cfg.name, route_name, info)
+        self.state["waiting"] = {"since": started, "route": route_name, "trigger": info}
+        self.history.event("service_wait", trigger=info, route=route_name)
+        try:
+            while self.clock() < boot_deadline:
+                await asyncio.sleep(self.wake_poll)
+                if await self.ready(route_name):
+                    log.info("%s is up", route_name)
+                    self.services[route_name] = {"up": True, "checked": self.clock()}
+                    self.history.event("service_ready", seconds=round(self.clock() - started),
+                                       route=route_name)
+                    self.touch()
+                    return True
+            waited = round(self.clock() - started)
+            log.warning("%s did not answer within %ss (%s is already on)", route_name, waited, self.cfg.name)
+            self._record_service_down(route_name, info, self.clock(), waited=waited)
+            return False
+        finally:
+            self.state["waiting"] = None
+
+    def _record_service_down(self, route_name, info, now, waited=None):
+        """Record a service_down event, at most once per minute per route while callers retry."""
+        if waited is None and now - self._last_service_down.get(route_name, -1e9) < 60:
+            return
+        self._last_service_down[route_name] = now
+        self.history.event("service_down", trigger=info, route=route_name, waited=waited)
 
     async def _send_wake(self):
         """Send the wake once; returns the error text, or None when it was sent."""
@@ -317,7 +366,7 @@ class Controller:
             return error
 
     def wake_soon(self, trigger, ready=None):
-        if not self.state["waking"]:
+        if not self.state["waking"] and not self.state["waiting"]:
             self.spawn(self.wake(trigger, ready))
 
     async def shutdown(self, reason, force=False, by=None):
@@ -397,7 +446,7 @@ class Controller:
     async def watchdog_tick(self):
         self.expire_holds()
         st = self.state
-        if not st["woken_by_me"] or not st["pc_up"] or st["shutting_down"] or st["waking"]:
+        if not st["woken_by_me"] or not st["pc_up"] or st["shutting_down"] or st["waking"] or st["waiting"]:
             return
         if self.active_holds() or self.clock() < self.deadline():
             return
@@ -426,6 +475,7 @@ class Controller:
                 self.state["woken_by_me"], self.state["override"] = False, None
                 self.save_state()
         elif new and not was:
+            self.state["pc_on_at"] = now
             by = ("wakeproxy" if now - self.state["last_wol"] < self.cfg.wake_timeout + 120
                   else "outside wakeproxy")
             self.history.event("pc_on", by=by)
@@ -438,7 +488,7 @@ class Controller:
                     src.on_machine_off(by)
                 except Exception:
                     log.exception("source %s", src.name)
-            self.state.update(woken_by_me=False, override=None, shutting_down=None)
+            self.state.update(woken_by_me=False, override=None, shutting_down=None, pc_on_at=0.0)
             self.save_state()
         self.state["pc_up"] = new
 
@@ -504,6 +554,7 @@ class Controller:
             "machine": {"name": self.cfg.name, "wake": self.power_on.describe(),
                         "shutdown": self.power_off.describe()},
             "pc": {"up": self.state["pc_up"], "waking": self.state["waking"],
+                   "waiting": self.state["waiting"],
                    "shutting_down": self.state["shutting_down"]},
             "managed": managed,
             "timer": {"deadline": self.deadline() if managed and not held else None,

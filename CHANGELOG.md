@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.1
+
+- Fix: do not send Wake-on-LAN or show "Waking" when the machine is already confirmed up and only a
+  route's service is not answering. `wake()` now checks `machine_up()` live before sending a wake:
+  if the machine just came on (within `wake_timeout`), wakeproxy waits for the service in a separate
+  **Waiting** state without sending WoL; if the machine has already been on, requests fail
+  immediately with `503` (`<route> is not answering (<machine> is on)`) instead of hanging for
+  `wake_timeout` and spamming WoL packets on retries.
+- Resending repeat-safe wakes stops once the machine itself answers `up_check` while waiting for a
+  route. The status page shows a red "not answering" pill for down services on an up machine, and
+  MQTT stays `"on"` instead of flickering to `"waking"`.
+
 ## 1.8.0
 
 - Trusted reverse proxy client identification ([#1](https://github.com/kdryja/wakeproxy/pull/1), thanks `@weedpump`): new `proxy.trusted_proxies` (IPv4/IPv6 addresses and CIDR networks) and `proxy.forwarded_header` (`X-Forwarded-For`, RFC 7239 `Forwarded`, or `X-Real-IP`) settings resolve the originating client for request statistics, wake events, holds, WebSockets, browser actions, and status page controls without modifying `status_page.trusted_proxies` access rules.
