@@ -211,3 +211,33 @@ def test_check_command_runs(tmp_path, monkeypatch):
     out = subprocess.run([sys.executable, "-m", "wakeproxy", "--config", str(path), "--check"],
                          capture_output=True, text=True, cwd=ROOT)
     assert out.returncode == 2 and "unknown setting bogus" in out.stderr
+
+
+def test_proxy_trusted_proxies():
+    entries = ["10.0.0.1", "10.0.1.0/24", "2001:0db8::1", "2001:db8:1::/48", "::ffff:10.0.2.0/120"]
+    cfg = config.parse(minimal(proxy={"trusted_proxies": entries},
+                              status_page={"trusted_proxies": ["10.0.0.2"]}))
+    assert [str(n) for n in cfg.proxy_trusted_proxies] == [
+        "10.0.0.1/32", "10.0.1.0/24", "2001:db8::1/128", "2001:db8:1::/48", "10.0.2.0/24"]
+    assert cfg.trusted_proxies == ["10.0.0.2"]
+    assert config.parse(minimal()).proxy_trusted_proxies == []
+
+
+@pytest.mark.parametrize("entry", ["localhost", "10.0.0.300", "10.0.0.1/33", "10.0.0.1/24",
+                                   "2001:db8::/129", "fe80::1%eth0", 123, None, {}])
+def test_invalid_proxy_trusted_proxies(entry):
+    with pytest.raises(config.ConfigError, match=r"config\.proxy\.trusted_proxies\[0\]: expected an IP address"):
+        config.parse(minimal(proxy={"trusted_proxies": [entry]}))
+
+
+@pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "X-Real-IP", "x-real-ip"])
+def test_proxy_forwarded_header(header):
+    cfg = config.parse(minimal(proxy={"forwarded_header": header}))
+    assert cfg.proxy_forwarded_header == header
+    assert config.parse(minimal()).proxy_forwarded_header == "X-Forwarded-For"
+
+
+@pytest.mark.parametrize("header", ["auto", "X-Custom-IP", "", 42, ["Forwarded", "X-Real-IP"]])
+def test_invalid_proxy_forwarded_header(header):
+    with pytest.raises(config.ConfigError, match=r"config\.proxy\.forwarded_header:"):
+        config.parse(minimal(proxy={"forwarded_header": header}))

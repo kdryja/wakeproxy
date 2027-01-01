@@ -22,13 +22,14 @@ import asyncio
 import html
 import json
 import logging
-import socket
 import statistics
 from importlib import resources
 from urllib.parse import urlencode
 
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, WSServerHandshakeError, web
 from yarl import URL
+
+from .client import authenticated_user, client_ip, client_name
 
 log = logging.getLogger("wakeproxy")
 
@@ -42,20 +43,7 @@ RESPONSE_HOP_HEADERS = {"transfer-encoding", "connection", "keep-alive", "te", "
                         "proxy-connection"}
 
 STATIC = resources.files("wakeproxy").joinpath("static")
-_client_names = {}
 UPSTREAM = web.AppKey("upstream", ClientSession)
-
-
-async def client_name(ip):
-    """A readable name for the caller: Docker's DNS answers reverse lookups with
-    "<container>.<network>", so this is usually the calling container's name."""
-    if ip not in _client_names:
-        try:
-            host = (await asyncio.to_thread(socket.gethostbyaddr, ip))[0]
-            _client_names[ip] = host.split(".")[0]
-        except Exception:
-            _client_names[ip] = ip
-    return _client_names[ip]
 
 
 def model_of(request, body):
@@ -124,6 +112,9 @@ def is_work(route, method, path):
 def make_app(ctl):
     cfg = ctl.cfg
 
+    async def identify(request):
+        return await client_name(client_ip(request, cfg.proxy_trusted_proxies, cfg.proxy_forwarded_header))
+
     def offline(route, request, path):
         """The route's answer while the machine is off."""
         cached = ctl.cached_health(route) if route.cache_health else None
@@ -137,7 +128,7 @@ def make_app(ctl):
         return web.json_response(route.offline_body, status=route.offline_status)
 
     async def start_record(request, route, method, path):
-        rec = {"start": ctl.clock(), "client": await client_name(request.remote), "route": route.name,
+        rec = {"start": ctl.clock(), "client": await identify(request), "route": route.name,
                "method": method, "path": path, "model": None, "status": None,
                "error": None, "woke": 0}
         rec["id"] = ctl.history.start_request(rec)
@@ -163,7 +154,7 @@ def make_app(ctl):
         return route if route and (route.wake_page or route.widget) else None
 
     async def who(request):
-        return (cfg.user_header and request.headers.get(cfg.user_header)) or await client_name(request.remote)
+        return authenticated_user(request, cfg.user_header) or await identify(request)
 
     async def page_state(route):
         st = ctl.state
@@ -396,7 +387,7 @@ def make_app(ctl):
         if ready is not None and ready not in ctl.route_by_name:
             return web.json_response({"error": "ready must be one of: " + ", ".join(ctl.route_by_name)},
                                      status=400)
-        client = await client_name(request.remote)
+        client = await identify(request)
         reason = str(body.get("reason") or "held through the API")[:200]
         until = ctl.clock() + minutes * 60
         ctl.hold(name, "api", reason, detail=f"from {client}", until=until, persist=True)

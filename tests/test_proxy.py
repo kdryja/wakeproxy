@@ -448,3 +448,70 @@ def test_encoded_paths_and_queries_reach_the_service_unchanged():
         await ws.close()
         await teardown(ctl, upstream, client)
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("selected", [None, "Forwarded", "X-Real-IP"])
+def test_forwarded_client_in_request_history_holds_and_events(monkeypatch, selected):
+    from ipaddress import ip_network
+    from wakeproxy import client as identity
+
+    monkeypatch.setattr(identity, "_client_names", {"192.0.2.7": "caller", "203.0.113.99": "spoof"})
+
+    async def go():
+        options = {"proxy_forwarded_header": selected} if selected else {}
+        ctl, clock, m, up, upstream, client = await setup(proxy_trusted_proxies=[ip_network("127.0.0.1")],
+                                                         **options)
+        headers = {"Forwarded": "for=203.0.113.99", "X-Forwarded-For": "203.0.113.99",
+                   "X-Real-IP": "203.0.113.99"}
+        headers[selected or "X-Forwarded-For"] = "for=192.0.2.7" if selected == "Forwarded" else "192.0.2.7"
+        try:
+            held_during = []
+            orig = ctl.wake
+
+            async def wake(trigger, ready=None):
+                held_during.extend(h["label"] for h in ctl.active_holds())
+                return await orig(trigger, ready)
+            ctl.wake = wake
+            r = await client.post("/v1/chat/completions", headers=headers, json={"model": "m1"})
+            assert r.status == 200
+            assert held_during == ["caller → /v1/chat/completions"]
+            [req] = ctl.history.requests(0)
+            assert req["client"] == "caller"
+            [stat] = ctl.history.by_client(0)
+            assert stat["client"] == "caller"
+            [event] = [e for e in ctl.history.events(0) if e["kind"] == "wake"]
+            assert event["trigger"]["client"] == "caller"
+            ws = await client.ws_connect("/comfy/ws", headers=headers)
+            await ws.receive_json()
+            assert ctl.active_holds()[0]["label"] == "caller → /ws (websocket)"
+            await ws.close()
+            await until(lambda: not ctl.active_holds())
+            assert ctl.history.requests(0)[0]["client"] == "caller"
+            r = await client.post("/_wakeproxy/hold/backup", headers=headers, json={"wake": False})
+            assert r.status == 200 and ctl.active_holds()[0]["detail"] == "from caller"
+            ctl.state["pc_up"] = True  # normally updated by the background monitor
+            r = await client.post("/_wakeproxy/page/extend?route=app&minutes=30", headers={**APP, **headers})
+            assert r.status == 200
+            assert [e for e in ctl.history.events(0) if e["kind"] == "timer"][0]["by"] == "caller"
+            r = await client.post("/_wakeproxy/page/presence?route=app", headers={**APP, **headers})
+            assert r.status == 200
+            assert next(h for h in ctl.active_holds() if h["key"] == "presence")["detail"] == "caller"
+        finally:
+            await teardown(ctl, upstream, client)
+    asyncio.run(go())
+
+
+def test_direct_proxy_request_ignores_spoofed_headers(monkeypatch):
+    from wakeproxy import client as identity
+
+    monkeypatch.setattr(identity, "_client_names", {"127.0.0.1": "direct"})
+
+    async def go():
+        ctl, clock, m, up, upstream, client = await setup()
+        try:
+            r = await client.post("/v1/chat/completions", headers={"X-Forwarded-For": "192.0.2.7"})
+            assert r.status == 200
+            assert ctl.history.requests(0)[0]["client"] == "direct"
+        finally:
+            await teardown(ctl, upstream, client)
+    asyncio.run(go())

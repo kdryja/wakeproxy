@@ -126,7 +126,28 @@ Services on the machine, matched by path prefix (stripped before forwarding) or 
 
 - `sources`: wake sources (`tdarr`, `comfyui`, `windows_session`, or custom plugins). Optional `name` customises the label; optional `route` folds the source onto that route's row on the status page (e.g. `comfyui` queue on the ComfyUI route).
 - `mqtt` *(optional)*: Home Assistant MQTT discovery & control topics (see [Home Assistant and MQTT](#home-assistant-and-mqtt)).
-- `proxy`, `status_page`, `history`, `plugin_paths`, `log_level`: ports, upload limits, trusted proxies, SQLite retention, custom plugin directories, and verbosity.
+- `proxy`: `port`, `max_upload_mb`, `hold_token`, `trusted_proxies`, and `forwarded_header` (see [Client identification behind reverse proxies](#client-identification-behind-reverse-proxies)).
+- `status_page`, `history`, `plugin_paths`, `log_level`: status dashboard port & allowlist, SQLite retention, custom plugin directories, and verbosity.
+
+### Client identification behind reverse proxies
+
+By default, wakeproxy uses the IP address of the direct socket peer for request statistics, wake events, and holds. To identify the originating client when requests arrive through a reverse proxy, list the trusted proxy addresses or CIDR networks:
+
+```yaml
+proxy:
+  forwarded_header: X-Forwarded-For
+  trusted_proxies:
+    - 192.168.1.20
+    - 172.20.0.0/28
+    - "2001:db8::20"
+    - "2001:db8:1::/64"
+```
+
+- Individual IPv4/IPv6 addresses and CIDR networks are supported; only connections from a configured trusted proxy are allowed to supply forwarding headers.
+- Set `forwarded_header` to `X-Forwarded-For` *(default)*, `Forwarded` (RFC 7239), or `X-Real-IP`. wakeproxy evaluates **only** the selected header (no fallback to other forwarding headers).
+- Chains are walked right-to-left from the socket peer and stop at the first untrusted, unknown, or malformed hop (falling back to the socket peer or last verified hop). `X-Real-IP` supplies a single address; use a chain header when multiple proxy hops need to be resolved.
+- Every trusted proxy must maintain (overwrite or append to) the selected header — a proxy that blindly forwards it lets callers spoof client IPs.
+- Resolved IPs are normalized (including IPv4-mapped IPv6) and passed through the existing cached reverse DNS lookup for work requests, WebSockets, the hold API, browser wake/timer actions, and (when `proxy.trusted_proxies` is set) status page controls. `status_page.user_header` still identifies authenticated users (forwarding headers cannot bypass proxy trust even if named in `user_header`), and `status_page.trusted_proxies` remains the separate status-page access allowlist.
 
 ---
 
