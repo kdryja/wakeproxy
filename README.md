@@ -38,7 +38,7 @@ Built for a GPU desktop or compute node that serves models (Ollama, LocalAI, Whi
 
 ## Quick start (Docker)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR: `ghcr.io/kdryja/wakeproxy:latest` (latest release), `:1` or `:1.7` (major/minor track), and `:main` (latest commit).
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR: `ghcr.io/kdryja/wakeproxy:latest` (latest release), `:1` or `:1.8` (major/minor track), and `:main` (latest commit).
 
 ### Docker Compose (recommended)
 

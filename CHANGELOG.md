@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.0
+
+- Trusted reverse proxy client identification ([#1](https://github.com/kdryja/wakeproxy/pull/1), thanks `@weedpump`): new `proxy.trusted_proxies` (IPv4/IPv6 addresses and CIDR networks) and `proxy.forwarded_header` (`X-Forwarded-For`, RFC 7239 `Forwarded`, or `X-Real-IP`) settings resolve the originating client for request statistics, wake events, holds, WebSockets, browser actions, and status page controls without modifying `status_page.trusted_proxies` access rules.
+- Right-to-left chain traversal stops at the first untrusted, unknown, or malformed hop; only the configured forwarding header is evaluated, IPv4-mapped IPv6 addresses are normalized, and forwarding headers cannot bypass proxy trust even if named in `status_page.user_header`.
+
 ## 1.7.1
 
 - Fix: Home Assistant's **Back to idle timer** button did nothing. Home Assistant sends "PRESS",
